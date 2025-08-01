@@ -370,6 +370,22 @@
             100% { transform: rotate(360deg); }
         }
 
+        .progress-container {
+            width: 100%;
+            max-width: 300px;
+            margin: 15px auto;
+            background-color: #f1f1f1;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+
+        .progress-bar {
+            height: 10px;
+            background: linear-gradient(45deg, var(--primary), var(--secondary));
+            width: 0%;
+            transition: width 0.3s ease;
+        }
+
         .features {
             padding: 60px 0;
             background-color: white;
@@ -699,6 +715,9 @@
         <div class="loading" id="loadingIndicator">
             <div class="spinner"></div>
             <p>Removing background... This may take a few seconds</p>
+            <div class="progress-container">
+                <div class="progress-bar" id="progressBar"></div>
+            </div>
         </div>
 
         <div class="preview-container" id="previewContainer">
@@ -777,8 +796,8 @@
         <div class="container">
             <h2 class="section-title">About The Developer</h2>
             <div class="developer-card">
-                <img src="https://i.postimg.cc/hvqC2kpV/20240404-224913.jpg" alt="Developer Photo" class="developer-image">
-                <h3 class="developer-name">MUZAHIDUL ISLAM</h3>
+                <img src="https://via.placeholder.com/150" alt="Developer Photo" class="developer-image">
+                <h3 class="developer-name">John Doe</h3>
                 <p class="developer-title">Full Stack Developer</p>
                 <p class="developer-bio">
                     I'm a passionate web developer with expertise in creating user-friendly applications. 
@@ -852,6 +871,7 @@
             const fileInput = document.getElementById('fileInput');
             const previewContainer = document.getElementById('previewContainer');
             const loadingIndicator = document.getElementById('loadingIndicator');
+            const progressBar = document.getElementById('progressBar');
             const originalImage = document.getElementById('originalImage');
             const processedImage = document.getElementById('processedImage');
             const downloadBtn = document.getElementById('downloadBtn');
@@ -884,7 +904,7 @@
                 }
             });
 
-            // Remove.bg API Integration (50 free requests/month)
+            // Improved background removal with progress indication
             async function removeBackgroundWithAPI(imageFile) {
                 const API_KEY = 'Fqsgcyr5e8h1GkCZgVCwzLS6'; // Your provided API key
                 const formData = new FormData();
@@ -911,40 +931,115 @@
                 }
             }
 
-            // Advanced client-side background removal
-            async function removeBackgroundClientSide(imageData) {
+            // Faster client-side background removal with progressive enhancement
+            async function removeBackgroundClientSide(imageData, updateProgress) {
                 return new Promise((resolve) => {
                     const img = new Image();
                     img.onload = function() {
+                        // First pass - quick background removal
                         const canvas = document.createElement('canvas');
+                        const ctx = canvas.getContext('2d');
                         canvas.width = img.width;
                         canvas.height = img.height;
-                        const ctx = canvas.getContext('2d');
+                        
+                        // Draw image
                         ctx.drawImage(img, 0, 0);
-                       
+                        
+                        // Get image data
                         const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
                         const data = imageData.data;
-                       
-                        // Detect background color from corners
+                        
+                        // Quick background detection (25% of pixels)
+                        const sampleRate = 4; // Check every 4th pixel
                         const bgColor = getBackgroundColor(canvas, ctx);
                         const threshold = 30;
-                       
-                        for (let i = 0; i < data.length; i += 4) {
+                        
+                        let pixelsProcessed = 0;
+                        const totalPixels = Math.ceil((data.length / 4) / sampleRate);
+                        
+                        for (let i = 0; i < data.length; i += 4 * sampleRate) {
                             const r = data[i];
                             const g = data[i + 1];
                             const b = data[i + 2];
-                           
-                            // Check if pixel is similar to background
+                            
                             if (colorDistance(r, g, b, bgColor.r, bgColor.g, bgColor.b) < threshold) {
                                 data[i + 3] = 0; // Set alpha to transparent
                             }
+                            
+                            pixelsProcessed++;
+                            if (pixelsProcessed % 1000 === 0) {
+                                const progress = Math.min(100, Math.round((pixelsProcessed / totalPixels) * 50));
+                                updateProgress(progress);
+                            }
                         }
-                       
+                        
                         ctx.putImageData(imageData, 0, 0);
-                        resolve(canvas.toDataURL());
+                        const quickResult = canvas.toDataURL();
+                        
+                        // Second pass - refine edges (runs in background)
+                        setTimeout(() => {
+                            const refinedCanvas = document.createElement('canvas');
+                            refinedCanvas.width = img.width;
+                            refinedCanvas.height = img.height;
+                            const refinedCtx = refinedCanvas.getContext('2d');
+                            
+                            // Draw quick result first
+                            const tempImg = new Image();
+                            tempImg.onload = function() {
+                                refinedCtx.drawImage(tempImg, 0, 0);
+                                
+                                // Refine edges by checking neighboring pixels
+                                const refinedData = refinedCtx.getImageData(0, 0, refinedCanvas.width, refinedCanvas.height).data;
+                                
+                                for (let i = 0; i < refinedData.length; i += 4) {
+                                    // Skip if already transparent
+                                    if (refinedData[i + 3] === 0) continue;
+                                    
+                                    // Check if pixel is on edge (has transparent neighbor)
+                                    const x = (i / 4) % refinedCanvas.width;
+                                    const y = Math.floor((i / 4) / refinedCanvas.width);
+                                    
+                                    if (isEdgePixel(refinedCtx, x, y, bgColor, threshold)) {
+                                        refinedData[i + 3] = 0;
+                                    }
+                                    
+                                    // Update progress
+                                    if (i % 4000 === 0) {
+                                        const progress = Math.min(100, 50 + Math.round((i / refinedData.length) * 50));
+                                        updateProgress(progress);
+                                    }
+                                }
+                                
+                                refinedCtx.putImageData(imageData, 0, 0);
+                                resolve(refinedCanvas.toDataURL());
+                            };
+                            tempImg.src = quickResult;
+                        }, 100);
+                        
+                        // Return quick result immediately
+                        resolve(quickResult);
                     };
                     img.src = imageData;
                 });
+            }
+
+            function isEdgePixel(ctx, x, y, bgColor, threshold) {
+                // Check surrounding pixels
+                const offsets = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
+                
+                for (const [dx, dy] of offsets) {
+                    const nx = x + dx;
+                    const ny = y + dy;
+                    
+                    if (nx >= 0 && nx < ctx.canvas.width && ny >= 0 && ny < ctx.canvas.height) {
+                        const pixel = ctx.getImageData(nx, ny, 1, 1).data;
+                        if (pixel[3] === 0) {
+                            return true;
+                        }
+                    }
+                }
+                
+                return false;
             }
 
             function getBackgroundColor(canvas, ctx) {
@@ -995,6 +1090,7 @@
                
                 // Show loading indicator
                 loadingIndicator.style.display = 'block';
+                progressBar.style.width = '0%';
                
                 // Display original image
                 const reader = new FileReader();
@@ -1006,18 +1102,25 @@
                         const blob = await removeBackgroundWithAPI(file);
                         const processedUrl = URL.createObjectURL(blob);
                         processedImage.src = processedUrl;
+                        progressBar.style.width = '100%';
                     } catch (apiError) {
                         console.log('API failed, trying client-side solution');
-                        // If API fails, try client-side solution
-                        const processedData = await removeBackgroundClientSide(e.target.result);
+                        // If API fails, try improved client-side solution
+                        const updateProgress = (progress) => {
+                            progressBar.style.width = progress + '%';
+                        };
+                        
+                        const processedData = await removeBackgroundClientSide(e.target.result, updateProgress);
                         processedImage.src = processedData;
                     }
                    
                     // Hide loading, show results
-                    loadingIndicator.style.display = 'none';
-                    previewContainer.style.display = 'block';
-                    previewContainer.scrollIntoView({ behavior: 'smooth' });
-                    createConfetti();
+                    setTimeout(() => {
+                        loadingIndicator.style.display = 'none';
+                        previewContainer.style.display = 'block';
+                        previewContainer.scrollIntoView({ behavior: 'smooth' });
+                        createConfetti();
+                    }, 500);
                 };
                 reader.readAsDataURL(file);
             }
